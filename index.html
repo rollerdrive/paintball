@@ -36,7 +36,7 @@ class Peer{
     this.fail=setTimeout(()=>{if(!opened&&!this.destroyed)this.emit('error',{type:'network'})},10000);
     this.beat=setInterval(()=>{
       for(const [c] of Object.values(this.connections)){
-        if(Date.now()-c.seen>7000)this.drop(c);else this.post(c.peer,'ping');
+        if(Date.now()-c.seen>7000)this.drop(c);else this.post(c.peer,'ping',Date.now());
       }
     },2000);
   }
@@ -72,6 +72,8 @@ class Peer{
     }else if(!c)return;
     else{
       c.seen=Date.now();
+      if(m.k==='ping'&&m.d)this.post(m.f,'pong',m.d);
+      if(m.k==='pong')window.pingMs=Date.now()-m.d;
       if(m.k==='a'&&!c.open){c.open=true;c.h.open?.()}
       else if(m.k==='d'&&c.open&&m.d)c.h.data?.(m.d);
       else if(m.k==='x')this.drop(c);
@@ -134,7 +136,7 @@ function simulate(dt){
   for(const t of Object.values(S.t)){
     if(t.hp<=0){if((t.dead-=dt)<=0)spawn(t);continue}
     const i=inputs[t.id]||{mx:0,my:0,a:0,fire:false};
-    t.a=i.a;t.cd-=dt;t.safe-=dt;
+    t.a=i.a;t.mx=i.mx;t.my=i.my;t.cd-=dt;t.safe-=dt;
     move(t,i.mx,i.my,dt);
     if(i.fire&&t.cd<=0)fire(t);
   }
@@ -286,6 +288,7 @@ function draw(){
   drawDeaths();
   for(const b of S.b){g.fillStyle=COLORS[S.t[b.o]?.c??0];g.beginPath();g.arc(b.x,b.y,7,0,7);g.fill()}
   g.restore();
+  if(mode==='guest'&&window.pingMs){g.textAlign='right';g.font='12px system-ui';g.fillStyle='#aaa';g.fillText(window.pingMs+' мс',vw-10,18)}
   g.textAlign='left';g.font='14px system-ui';
   Object.values(S.t).sort((a,b)=>b.s-a.s).forEach((t,i)=>{g.fillStyle=COLORS[t.c];g.fillText((i+1)+'. '+t.n+' — '+t.s,10,22+i*18)});
   g.textAlign='center';g.font='bold 24px system-ui';g.fillStyle='#fff';
@@ -311,14 +314,22 @@ function loop(now){
     if(sendWait<=0){sendWait=1/30;conns().forEach(c=>{if(S.t[c.peer])c.send({t:'s',s:S})})}
   }else{
     if(hostConn&&hostConn.open&&sendWait<=0){sendWait=1/30;hostConn.send({t:'i',...i})}
-    const k=Math.min(1,dt*18);
+    const k=Math.min(1,dt*12);
     for(const id in view)if(!S.t[id])delete view[id];
     for(const [id,t] of Object.entries(S.t)){
       let v=view[id];
       if(!v||t.hp<=0||Math.hypot(v.x-t.x,v.y-t.y)>150){view[id]={...t};continue}
       const {x,y}=v;Object.assign(v,t,{x,y});
-      if(id===myId){move(v,i.mx,i.my,dt);v.a=i.a;v.x+=(t.x-v.x)*dt*4;v.y+=(t.y-v.y)*dt*4}
-      else{v.x+=(t.x-x)*k;v.y+=(t.y-y)*k}
+      if(id===myId){
+        move(v,i.mx,i.my,dt);v.a=i.a;
+        // the host is always a little behind me: only pull back when we really disagree
+        const gap=Math.hypot(t.x-v.x,t.y-v.y),pull=gap>60?dt*5:Math.hypot(i.mx,i.my)<.15?dt*2:0;
+        v.x+=(t.x-v.x)*pull;v.y+=(t.y-v.y)*pull;
+      }else{
+        t.age=(t.age||0)+dt;
+        if(t.age<.2){const mx=t.mx||0,my=t.my||0;move(t,mx,my,dt);move(v,mx,my,dt)}
+        v.x+=(t.x-v.x)*k;v.y+=(t.y-v.y)*k;
+      }
     }
     for(const b of S.b){b.x+=b.vx*dt;b.y+=b.vy*dt}
   }
